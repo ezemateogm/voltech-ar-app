@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Download,
   FileSpreadsheet,
+  RotateCcw,
   Save,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Upload,
@@ -12,8 +14,25 @@ import {
   createEmptyState,
   exportRowsAsCsv,
   exportStateAsJson,
+  loadPreviousBackupSnapshot,
+  mergeAppStates,
+  savePreviousBackupSnapshot,
+  summarizeAppState,
 } from '../db/storage';
 import { compressImageFile } from '../utils/image';
+import { Modal } from './SharedUI';
+
+function formatSnapshotDate(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString('es-AR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+  } catch {
+    return String(iso).slice(0, 16).replace('T', ' ');
+  }
+}
 
 export function ConfigEmpresaView({
   data,
@@ -28,6 +47,18 @@ export function ConfigEmpresaView({
   const [form, setForm] = useState(data.configEmpresa);
   const [savedFlag, setSavedFlag] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const [prevBackup, setPrevBackup] = useState(null);
+  const [pendingImport, setPendingImport] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    loadPreviousBackupSnapshot().then((snap) => {
+      if (active) setPrevBackup(snap);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const updateField = (key, value) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -59,13 +90,59 @@ export function ConfigEmpresaView({
     onNotify?.('Configuración guardada');
   };
 
-  const applyJsonText = (rawText) => {
+  const executeReplaceImport = async (nextData, clearPaste = false) => {
+    const snap = await savePreviousBackupSnapshot(data, 'Antes de reemplazar respaldo');
+    setPrevBackup(snap);
+    const mergedConfig = nextData.configEmpresa
+      ? {
+          ...nextData.configEmpresa,
+          logoDataUrl: nextData.configEmpresa.logoDataUrl || form.logoDataUrl || '',
+          firmaDataUrl: nextData.configEmpresa.firmaDataUrl || form.firmaDataUrl || '',
+        }
+      : form;
+    onReplaceAllData({ ...nextData, configEmpresa: mergedConfig });
+    setForm(mergedConfig);
+    if (clearPaste) setPasteText('');
+    setPendingImport(null);
+    onNotify?.(
+      `Base restaurada (${nextData.clientes.length} clientes). Copia previa guardada para deshacer.`
+    );
+  };
+
+  const executeMergeImport = async () => {
+    if (!pendingImport) return;
+    const snap = await savePreviousBackupSnapshot(data, 'Antes de combinar respaldo');
+    setPrevBackup(snap);
+    const { mergedState, stats } = mergeAppStates(data, pendingImport.nextData);
+    onReplaceAllData(mergedState);
+    setForm(mergedState.configEmpresa);
+    if (pendingImport.clearPaste) setPasteText('');
+    setPendingImport(null);
+
+    const addedParts = [
+      stats.clientesAdded > 0 ? `+${stats.clientesAdded} cliente(s)` : '',
+      stats.presupuestosAdded > 0 ? `+${stats.presupuestosAdded} presupuesto(s)` : '',
+      stats.pagosAdded > 0 ? `+${stats.pagosAdded} pago(s)` : '',
+      stats.agendaAdded > 0 ? `+${stats.agendaAdded} turno(s)` : '',
+      stats.otrosAdded > 0 ? `+${stats.otrosAdded} registro(s)` : '',
+    ].filter(Boolean);
+
+    onNotify?.(
+      addedParts.length > 0
+        ? `Combinado sin borrar: ${addedParts.join(', ')} (copia previa guardada)`
+        : 'Sin registros nuevos para agregar; se conservaron todos tus datos actuales'
+    );
+  };
+
+  const applyJsonText = async (rawText, fromPaste = false) => {
     try {
       const parsed = JSON.parse(String(rawText || '').trim());
       if (
         parsed?.type === 'company_profile' ||
         (parsed?.configEmpresa && !parsed?.clientes && !parsed?.data?.clientes)
       ) {
+        const snap = await savePreviousBackupSnapshot(data, 'Antes de cargar perfil de empresa');
+        setPrevBackup(snap);
         const nextCfg = {
           ...form,
           ...(parsed.configEmpresa || {}),
@@ -73,6 +150,7 @@ export function ConfigEmpresaView({
         setForm(nextCfg);
         onSaveConfig(nextCfg);
         setSavedFlag(true);
+        if (fromPaste) setPasteText('');
         onNotify?.('Perfil de empresa, logo y firma cargados localmente');
         return true;
       }
@@ -82,17 +160,24 @@ export function ConfigEmpresaView({
         onNotify?.('El formato del respaldo JSON no es válido');
         return false;
       }
-      const mergedConfig = nextData.configEmpresa
-        ? {
-            ...nextData.configEmpresa,
-            logoDataUrl: nextData.configEmpresa.logoDataUrl || form.logoDataUrl || '',
-            firmaDataUrl: nextData.configEmpresa.firmaDataUrl || form.firmaDataUrl || '',
-          }
-        : form;
-      onReplaceAllData({ ...nextData, configEmpresa: mergedConfig });
-      setForm(mergedConfig);
-      onNotify?.(`Base restaurada: ${nextData.clientes.length} clientes y ${nextData.presupuestos?.length || 0} presupuestos`);
-      return true;
+
+      const currentSummary = summarizeAppState(data);
+      const incomingSummary = summarizeAppState(nextData);
+      const currentTotal = Object.values(currentSummary).reduce((sum, n) => sum + Number(n || 0), 0);
+
+      if (currentTotal === 0) {
+        await executeReplaceImport(nextData, fromPaste);
+        return true;
+      }
+
+      setPendingImport({
+        nextData,
+        currentSummary,
+        incomingSummary,
+        exportedAt: parsed?.exportedAt || '',
+        clearPaste: fromPaste,
+      });
+      return false;
     } catch {
       onNotify?.('Error leyendo el respaldo JSON');
       return false;
@@ -104,10 +189,30 @@ export function ConfigEmpresaView({
     if (!file) return;
     try {
       const text = await file.text();
-      applyJsonText(text);
+      await applyJsonText(text, false);
     } catch {
       onNotify?.('Error leyendo el archivo JSON');
+    } finally {
+      e.target.value = '';
     }
+  };
+
+  const handleRestorePreviousBackup = () => {
+    if (!prevBackup?.state) return;
+    const sum = prevBackup.summary || summarizeAppState(prevBackup.state);
+    onRequestConfirm({
+      title: 'Volver atrás (Copia automática)',
+      message: `¿Querés recuperar la copia guardada (${sum.clientes} clientes, ${sum.presupuestos} presupuestos, ${sum.agenda} turnos)? Se resguardará tu estado actual por si querés volver nuevamente.`,
+      confirmLabel: 'Sí, recuperar copia',
+      danger: false,
+      onConfirm: async () => {
+        const undoSnap = await savePreviousBackupSnapshot(data, 'Antes de volver atrás');
+        onReplaceAllData(prevBackup.state);
+        setForm(prevBackup.state.configEmpresa);
+        setPrevBackup(undoSnap);
+        onNotify?.(`Estado anterior recuperado (${sum.clientes} clientes)`);
+      },
+    });
   };
 
   const handleExportCsvs = () => {
@@ -151,12 +256,14 @@ export function ConfigEmpresaView({
     onRequestConfirm({
       title: 'Vaciar registros',
       message:
-        '¿Seguro que quieres borrar todos los registros cargados y dejar la app vacía para empezar desde cero? (Se mantiene tu configuración y logo).',
+        '¿Seguro que quieres borrar todos los registros cargados y dejar la app vacía para empezar desde cero? (Se guardará una copia previa automática y se mantiene tu configuración y logo).',
       confirmLabel: 'Sí, vaciar todo',
       danger: true,
-      onConfirm: () => {
+      onConfirm: async () => {
+        const snap = await savePreviousBackupSnapshot(data, 'Antes de vaciar registros');
+        setPrevBackup(snap);
         onReplaceAllData(createEmptyState(form));
-        onNotify?.('Registros limpiados');
+        onNotify?.('Registros limpiados (copia previa guardada para deshacer)');
       },
     });
   };
@@ -561,15 +668,51 @@ export function ConfigEmpresaView({
               type="button"
               className="btn btn-secondary btn-sm"
               disabled={!pasteText.trim()}
-              onClick={() => {
-                if (applyJsonText(pasteText)) setPasteText('');
-              }}
+              onClick={() => applyJsonText(pasteText, true)}
             >
               <Upload size={14} />
               <span>Cargar desde texto pegado</span>
             </button>
           </div>
         </div>
+
+        {prevBackup && (
+          <div
+            style={{
+              padding: 12,
+              borderRadius: 10,
+              background: 'var(--primary-soft)',
+              border: '1px solid hsl(215, 65%, 82%)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800, fontSize: 13, color: 'var(--primary)' }}>
+                <ShieldCheck size={16} />
+                <span>Copia automática previa disponible</span>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 3 }}>
+                {prevBackup.reason || 'Copia previa'}
+                {prevBackup.savedAt ? ` · ${formatSnapshotDate(prevBackup.savedAt)}` : ''} ·{' '}
+                <strong>{prevBackup.summary?.clientes ?? 0}</strong> clientes ·{' '}
+                <strong>{prevBackup.summary?.presupuestos ?? 0}</strong> presupuestos ·{' '}
+                <strong>{prevBackup.summary?.agenda ?? 0}</strong> turnos
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleRestorePreviousBackup}
+            >
+              <RotateCcw size={14} />
+              <span>Deshacer última restauración</span>
+            </button>
+          </div>
+        )}
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
           <button type="button" className="btn btn-danger-soft btn-xs" onClick={handleClearAll}>
@@ -578,6 +721,100 @@ export function ConfigEmpresaView({
           </button>
         </div>
       </div>
+
+      {pendingImport && (
+        <Modal
+          title="Cómo cargar este respaldo"
+          onClose={() => setPendingImport(null)}
+          zIndex={82}
+          footer={
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, width: '100%' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setPendingImport(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-soft btn-sm"
+                onClick={() => executeReplaceImport(pendingImport.nextData, pendingImport.clearPaste)}
+              >
+                Reemplazar todo
+              </button>
+              <button
+                type="button"
+                className="btn btn-wa btn-sm"
+                onClick={executeMergeImport}
+              >
+                <ShieldCheck size={15} />
+                <span>Combinar sin borrar (Recomendado)</span>
+              </button>
+            </div>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-2)' }}>
+              Ya tenés datos guardados en este dispositivo. Elegí si querés <strong>combinarlos</strong> (suma los registros que falten sin borrar los actuales) o <strong>reemplazar</strong> toda la base.
+            </p>
+
+            <div className="form-grid form-grid-2">
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 10,
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface-2)',
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                  Ahora en tu dispositivo
+                </div>
+                <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 6 }}>
+                  {pendingImport.currentSummary.clientes} cliente(s) · {pendingImport.currentSummary.presupuestos} presupuesto(s)
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {pendingImport.currentSummary.pagos} pago(s) · {pendingImport.currentSummary.agenda} turno(s)
+                </div>
+              </div>
+
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 10,
+                  border: '1px solid hsl(215, 65%, 82%)',
+                  background: 'var(--primary-soft)',
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--primary)', textTransform: 'uppercase' }}>
+                  Respaldo seleccionado
+                </div>
+                <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 6 }}>
+                  {pendingImport.incomingSummary.clientes} cliente(s) · {pendingImport.incomingSummary.presupuestos} presupuesto(s)
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>
+                  {pendingImport.incomingSummary.pagos} pago(s) · {pendingImport.incomingSummary.agenda} turno(s)
+                  {pendingImport.exportedAt ? ` · ${formatSnapshotDate(pendingImport.exportedAt)}` : ''}
+                </div>
+              </div>
+            </div>
+
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: 8,
+                background: '#ecfdf5',
+                border: '1px solid #a7f3d0',
+                fontSize: 12.5,
+                color: '#065f46',
+              }}
+            >
+              <strong>Protección automática activa:</strong> antes de aplicar cualquiera de las dos opciones se guardará una copia previa automática para que puedas volver atrás con 1 toque.
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
