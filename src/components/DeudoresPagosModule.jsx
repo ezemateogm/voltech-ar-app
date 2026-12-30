@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   DollarSign,
   Edit3,
   FileText,
@@ -206,7 +208,11 @@ export function DeudoresModule({
   onOpenWhatsApp,
   onOpenClient,
 }) {
-  const [sourceTab, setSourceTab] = useState('presupuestos');
+  const [sourceTab, setSourceTab] = useState('ambos');
+  const [openPresupuestos, setOpenPresupuestos] = useState(true);
+  const [openTrabajos, setOpenTrabajos] = useState(true);
+  const budgetSectionRef = useRef(null);
+  const taskSectionRef = useRef(null);
 
   const clientMap = useMemo(() => {
     const map = {};
@@ -267,7 +273,236 @@ export function DeudoresModule({
 
   const totalBudgetDebt = budgetDebtors.reduce((s, d) => s + d.totalDeuda, 0);
   const totalTaskDebt = taskDebtors.reduce((s, d) => s + d.totalDeuda, 0);
-  const activeGroups = sourceTab === 'presupuestos' ? budgetDebtors : taskDebtors;
+  const totalBudgetItems = budgetDebtors.reduce((s, d) => s + d.items.length, 0);
+  const totalTaskItems = taskDebtors.reduce((s, d) => s + d.items.length, 0);
+
+  const handleKpiSelect = (target) => {
+    if (target === 'presupuestos') {
+      if (sourceTab === 'presupuestos' && openPresupuestos) {
+        setSourceTab('ambos');
+        setOpenPresupuestos(true);
+        setOpenTrabajos(true);
+      } else {
+        setSourceTab('presupuestos');
+        setOpenPresupuestos(true);
+        setTimeout(() => {
+          budgetSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 40);
+      }
+      return;
+    }
+    if (target === 'trabajos') {
+      if (sourceTab === 'trabajos' && openTrabajos) {
+        setSourceTab('ambos');
+        setOpenPresupuestos(true);
+        setOpenTrabajos(true);
+      } else {
+        setSourceTab('trabajos');
+        setOpenTrabajos(true);
+        setTimeout(() => {
+          taskSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 40);
+      }
+      return;
+    }
+    setSourceTab('ambos');
+    setOpenPresupuestos(true);
+    setOpenTrabajos(true);
+  };
+
+  const renderGroupList = (groups, kind) => {
+    if (groups.length === 0) {
+      return (
+        <div className="empty-state">
+          <AlertCircle size={24} style={{ marginBottom: 6 }} />
+          <div>
+            {kind === 'presupuestos'
+              ? 'No hay trabajos presupuestados con saldo pendiente.'
+              : 'No hay trabajos sin presupuestar con saldo pendiente.'}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="record-list">
+        {groups.map((group) => (
+          <div key={`${kind}-${group.clienteId}`} className="record-card">
+            <div className="record-row-top">
+              <div className="record-main">
+                <div className="record-title" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <button
+                    type="button"
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      padding: 0,
+                      fontWeight: 800,
+                      fontSize: 16,
+                      textDecoration: group.client ? 'underline' : 'none',
+                    }}
+                    onClick={() => group.client && onOpenClient(group.client)}
+                  >
+                    {group.client?.nombre || `Cliente #${group.clienteId}`}
+                  </button>
+                  <span className="badge badge-danger mono" style={{ fontSize: 12.5 }}>
+                    {formatARSExact(group.totalDeuda)}
+                  </span>
+                </div>
+                <div className="record-meta">
+                  {group.client?.telefono && <span className="mono">{group.client.telefono}</span>}
+                  {group.client?.localidad && <span>· {group.client.localidad}</span>}
+                </div>
+              </div>
+
+              <div className="record-actions">
+                {kind === 'trabajos' && onMarkAllClientTasksPaid && group.items.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-wa-soft btn-xs"
+                    onClick={() => onMarkAllClientTasksPaid(group.items)}
+                  >
+                    <CheckCircle2 size={13} />
+                    <span>Saldar todo ($0)</span>
+                  </button>
+                )}
+                {group.client && (
+                  <ContactButtons
+                    client={group.client}
+                    compact
+                    onOpenWhatsApp={(cl) =>
+                      onOpenWhatsApp(
+                        cl,
+                        buildDebtReminderMessage(
+                          cl,
+                          group.totalDeuda,
+                          data.configEmpresa.nombreEmpresa
+                        )
+                      )
+                    }
+                  />
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {group.items.map((item) => (
+                <div
+                  key={`${kind}-${item.id}`}
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'var(--surface-2)',
+                    fontSize: 13,
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                    <span className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>
+                      {kind === 'presupuestos'
+                        ? `Presupuesto N° ${item.numeroVisible || item.id.toUpperCase()}`
+                        : `#${item.id.toUpperCase()}`}
+                    </span>{' '}
+                    <span>· {formatDateAR(item.fecha)}</span>{' '}
+                    <span>· {item.area || item.rubro}</span>
+                    {item.titulo || item.detalle || item.descripcion ? (
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                        {item.titulo || item.detalle || item.descripcion}
+                      </div>
+                    ) : null}
+                    {kind === 'presupuestos' ? (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-2)', marginTop: 2 }}>
+                        Total: <span className="mono">{formatARS(item.fin.totalPresupuesto)}</span> · Abonado:{' '}
+                        <span className="mono">{formatARS(item.fin.totalPagado)}</span>
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-2)', marginTop: 2 }}>
+                        Total: <span className="mono">{formatARS(item.precioTotal)}</span> · Cobrado:{' '}
+                        <span className="mono">{formatARS(item.montoCobrado)}</span>
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                    <span className="mono" style={{ fontWeight: 700, color: 'var(--danger)' }}>
+                      {formatARS(kind === 'presupuestos' ? item.fin.saldoPendiente : item.saldo)}
+                    </span>
+                    {kind === 'presupuestos' ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-xs"
+                          onClick={() => onPreviewPresupuesto(item)}
+                        >
+                          <FileText size={12} />
+                          <span>PDF</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-xs"
+                          onClick={() => onRegisterPago(group.clienteId, item.id)}
+                        >
+                          <DollarSign size={12} />
+                          <span>Cobrar</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {onMarkTaskPaid && (
+                          <button
+                            type="button"
+                            className="btn btn-wa btn-xs"
+                            onClick={() => onMarkTaskPaid(item.areaKey, item)}
+                            title="Marcar este trabajo como pagado en su totalidad"
+                          >
+                            <CheckCircle2 size={12} />
+                            <span>Pagado ($0)</span>
+                          </button>
+                        )}
+                        {onZeroOutTask && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            onClick={() => onZeroOutTask(item.areaKey, item)}
+                            title="Dejar precio y saldo en $0 (por ejemplo si ya está incluido en un presupuesto)"
+                          >
+                            <span>En $0</span>
+                          </button>
+                        )}
+                        {onEditTask && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            onClick={() => onEditTask(item.areaKey, item)}
+                          >
+                            <Edit3 size={12} />
+                            <span>Editar</span>
+                          </button>
+                        )}
+                        {onDeleteTask && (
+                          <button
+                            type="button"
+                            className="btn btn-danger-soft btn-xs"
+                            onClick={() => onDeleteTask(item.areaKey, item)}
+                            aria-label="Eliminar trabajo"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
 
   return (
     <div>
@@ -275,7 +510,7 @@ export function DeudoresModule({
         <div>
           <h1 className="page-title">Deudores</h1>
           <p className="page-subtitle">
-            Resumen automático por cliente de lo que falta cobrar en presupuestos y trabajos sin presupuesto.
+            Tocá cualquier tarjeta de resumen para desplegar el listado de trabajos presupuestados o sin presupuestar.
           </p>
         </div>
         <button type="button" className="btn btn-primary" onClick={() => onRegisterPago()}>
@@ -285,217 +520,136 @@ export function DeudoresModule({
       </div>
 
       <div className="summary-strip">
-        <div className="kpi-box">
+        <button
+          type="button"
+          className={`kpi-box clickable ${sourceTab === 'presupuestos' ? 'active' : ''}`}
+          onClick={() => handleKpiSelect('presupuestos')}
+        >
           <div className="kpi-label">Deuda en Presupuestos</div>
           <div className="kpi-value danger mono">{formatARS(totalBudgetDebt)}</div>
-        </div>
-        <div className="kpi-box">
+          <div className="kpi-hint">
+            <span>{sourceTab === 'presupuestos' ? 'Mostrando listado (ver ambos)' : 'Desplegar presupuestados'}</span>
+            {sourceTab === 'presupuestos' ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`kpi-box clickable ${sourceTab === 'presupuestos' ? 'active' : ''}`}
+          onClick={() => handleKpiSelect('presupuestos')}
+        >
           <div className="kpi-label">Clientes con saldo (Presup.)</div>
           <div className="kpi-value mono">{budgetDebtors.length}</div>
-        </div>
-        <div className="kpi-box">
+          <div className="kpi-hint">
+            <span>{totalBudgetItems} trabajo(s)</span>
+            <ChevronDown size={13} />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`kpi-box clickable ${sourceTab === 'trabajos' ? 'active' : ''}`}
+          onClick={() => handleKpiSelect('trabajos')}
+        >
           <div className="kpi-label">Trabajos sin Presupuesto</div>
           <div className="kpi-value danger mono">{formatARS(totalTaskDebt)}</div>
-        </div>
-        <div className="kpi-box">
+          <div className="kpi-hint">
+            <span>{sourceTab === 'trabajos' ? 'Mostrando listado (ver ambos)' : 'Desplegar sin presupuestar'}</span>
+            {sourceTab === 'trabajos' ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`kpi-box clickable ${sourceTab === 'ambos' ? 'active' : ''}`}
+          onClick={() => handleKpiSelect('ambos')}
+        >
           <div className="kpi-label">Total General Pendiente</div>
           <div className="kpi-value danger mono">{formatARS(totalBudgetDebt + totalTaskDebt)}</div>
-        </div>
+          <div className="kpi-hint">
+            <span>{sourceTab === 'ambos' ? 'Desplegando ambos listados' : 'Desplegar ambos listados'}</span>
+            {sourceTab === 'ambos' ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </div>
+        </button>
       </div>
 
       <div className="chip-row">
         <button
           type="button"
-          className={`chip ${sourceTab === 'presupuestos' ? 'active' : ''}`}
-          onClick={() => setSourceTab('presupuestos')}
+          className={`chip ${sourceTab === 'ambos' ? 'active' : ''}`}
+          onClick={() => handleKpiSelect('ambos')}
         >
-          Deudores de Presupuestos ({budgetDebtors.length})
+          Todos (Ambos: {budgetDebtors.length + taskDebtors.length})
+        </button>
+        <button
+          type="button"
+          className={`chip ${sourceTab === 'presupuestos' ? 'active' : ''}`}
+          onClick={() => handleKpiSelect('presupuestos')}
+        >
+          Trabajos Presupuestados ({budgetDebtors.length})
         </button>
         <button
           type="button"
           className={`chip ${sourceTab === 'trabajos' ? 'active' : ''}`}
-          onClick={() => setSourceTab('trabajos')}
+          onClick={() => handleKpiSelect('trabajos')}
         >
-          Saldos de Trabajos Técnicos ({taskDebtors.length})
+          Trabajos sin Presupuesto ({taskDebtors.length})
         </button>
       </div>
 
-      {activeGroups.length === 0 ? (
-        <div className="empty-state">
-          <AlertCircle size={26} style={{ marginBottom: 6 }} />
-          <div>No hay deudas pendientes en esta categoría.</div>
-        </div>
-      ) : (
-        <div className="record-list">
-          {activeGroups.map((group) => (
-            <div key={group.clienteId} className="record-card">
-              <div className="record-row-top">
-                <div className="record-main">
-                  <div className="record-title" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                    <button
-                      type="button"
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        padding: 0,
-                        fontWeight: 800,
-                        fontSize: 16,
-                        textDecoration: group.client ? 'underline' : 'none',
-                      }}
-                      onClick={() => group.client && onOpenClient(group.client)}
-                    >
-                      {group.client?.nombre || `Cliente #${group.clienteId}`}
-                    </button>
-                    <span className="badge badge-danger mono" style={{ fontSize: 12.5 }}>
-                      {formatARSExact(group.totalDeuda)}
-                    </span>
-                  </div>
-                  <div className="record-meta">
-                    {group.client?.telefono && <span className="mono">{group.client.telefono}</span>}
-                    {group.client?.localidad && <span>· {group.client.localidad}</span>}
-                  </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {(sourceTab === 'ambos' || sourceTab === 'presupuestos') && (
+          <div ref={budgetSectionRef} className="debt-section-card">
+            <button
+              type="button"
+              className={`debt-section-toggle ${openPresupuestos ? 'open' : ''}`}
+              onClick={() => setOpenPresupuestos((v) => !v)}
+            >
+              <div>
+                <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--text)' }}>
+                  Trabajos Presupuestados con Saldo
                 </div>
-
-                <div className="record-actions">
-                  {sourceTab === 'trabajos' && onMarkAllClientTasksPaid && group.items.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-wa-soft btn-xs"
-                      onClick={() => onMarkAllClientTasksPaid(group.items)}
-                    >
-                      <CheckCircle2 size={13} />
-                      <span>Saldar todo ($0)</span>
-                    </button>
-                  )}
-                  {group.client && (
-                    <ContactButtons
-                      client={group.client}
-                      compact
-                      onOpenWhatsApp={(cl) =>
-                        onOpenWhatsApp(
-                          cl,
-                          buildDebtReminderMessage(
-                            cl,
-                            group.totalDeuda,
-                            data.configEmpresa.nombreEmpresa
-                          )
-                        )
-                      }
-                    />
-                  )}
+                <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {budgetDebtors.length} cliente(s) · {totalBudgetItems} presupuesto(s)
                 </div>
               </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {group.items.map((item) => (
-                  <div
-                    key={item.id}
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      padding: '8px 10px',
-                      borderRadius: 8,
-                      background: 'var(--surface-2)',
-                      fontSize: 13,
-                    }}
-                  >
-                    <div style={{ minWidth: 0, flex: '1 1 200px' }}>
-                      <span className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>
-                        #{item.id.toUpperCase()}
-                      </span>{' '}
-                      <span>· {formatDateAR(item.fecha)}</span>{' '}
-                      <span>· {item.area || item.rubro}</span>
-                      {item.detalle || item.descripcion ? (
-                        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-                          {item.detalle || item.descripcion}
-                        </div>
-                      ) : null}
-                      {sourceTab === 'trabajos' && (
-                        <div style={{ fontSize: 11.5, color: 'var(--text-2)', marginTop: 2 }}>
-                          Total: <span className="mono">{formatARS(item.precioTotal)}</span> · Cobrado:{' '}
-                          <span className="mono">{formatARS(item.montoCobrado)}</span>
-                        </div>
-                      )}
-                    </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                      <span className="mono" style={{ fontWeight: 700, color: 'var(--danger)' }}>
-                        {formatARS(sourceTab === 'presupuestos' ? item.fin.saldoPendiente : item.saldo)}
-                      </span>
-                      {sourceTab === 'presupuestos' ? (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-xs"
-                            onClick={() => onPreviewPresupuesto(item)}
-                          >
-                            <FileText size={12} />
-                            <span>PDF</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-xs"
-                            onClick={() => onRegisterPago(group.clienteId, item.id)}
-                          >
-                            <DollarSign size={12} />
-                            <span>Cobrar</span>
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          {onMarkTaskPaid && (
-                            <button
-                              type="button"
-                              className="btn btn-wa btn-xs"
-                              onClick={() => onMarkTaskPaid(item.areaKey, item)}
-                              title="Marcar este trabajo como pagado en su totalidad"
-                            >
-                              <CheckCircle2 size={12} />
-                              <span>Pagado ($0)</span>
-                            </button>
-                          )}
-                          {onZeroOutTask && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs"
-                              onClick={() => onZeroOutTask(item.areaKey, item)}
-                              title="Dejar precio y saldo en $0 (por ejemplo si ya está incluido en un presupuesto)"
-                            >
-                              <span>En $0</span>
-                            </button>
-                          )}
-                          {onEditTask && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs"
-                              onClick={() => onEditTask(item.areaKey, item)}
-                            >
-                              <Edit3 size={12} />
-                              <span>Editar</span>
-                            </button>
-                          )}
-                          {onDeleteTask && (
-                            <button
-                              type="button"
-                              className="btn btn-danger-soft btn-xs"
-                              onClick={() => onDeleteTask(item.areaKey, item)}
-                              aria-label="Eliminar trabajo"
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                ))}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className="badge badge-danger mono" style={{ fontSize: 12.5 }}>
+                  {formatARSExact(totalBudgetDebt)}
+                </span>
+                {openPresupuestos ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
               </div>
-            </div>
-          ))}
-        </div>
-      )}
+            </button>
+            {openPresupuestos && renderGroupList(budgetDebtors, 'presupuestos')}
+          </div>
+        )}
+
+        {(sourceTab === 'ambos' || sourceTab === 'trabajos') && (
+          <div ref={taskSectionRef} className="debt-section-card">
+            <button
+              type="button"
+              className={`debt-section-toggle ${openTrabajos ? 'open' : ''}`}
+              onClick={() => setOpenTrabajos((v) => !v)}
+            >
+              <div>
+                <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--text)' }}>
+                  Trabajos sin Presupuestar (Electricidad / Refrigeración / Seguridad)
+                </div>
+                <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {taskDebtors.length} cliente(s) · {totalTaskItems} trabajo(s) técnico(s)
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className="badge badge-danger mono" style={{ fontSize: 12.5 }}>
+                  {formatARSExact(totalTaskDebt)}
+                </span>
+                {openTrabajos ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+              </div>
+            </button>
+            {openTrabajos && renderGroupList(taskDebtors, 'trabajos')}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
