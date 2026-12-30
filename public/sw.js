@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gestion-tecnica-v11';
+const CACHE_NAME = 'gestion-tecnica-v12';
 const CORE_ASSETS = [
   './',
   './index.html',
